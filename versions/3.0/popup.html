@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>定时提醒助手</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:400px;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif;background:#fff;color:#111;font-size:14px}
+.hidden{display:none!important}
+
+/* ── Header ── */
+.hd{background:#1877F2;padding:14px 16px 12px}
+.hd-top{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:12px}
+.hd-title{color:#fff;font-size:15px;font-weight:700}
+.hd-sub{color:rgba(255,255,255,.78);font-size:11px;margin-top:2px}
+.hd-ver{font-size:11px;font-weight:600;padding:2px 9px;border-radius:10px;background:rgba(255,255,255,.22);color:#fff;flex-shrink:0;border:none;cursor:pointer;font-family:inherit}
+.hd-ver:hover{background:rgba(255,255,255,.35)}
+.hd-ver.update-available{background:#f97316;color:#fff}
+.bulk-btns{display:flex;gap:8px}
+.bulk-btn{flex:1;padding:7px 0;border-radius:7px;font-size:12px;font-weight:600;cursor:pointer;border:none;transition:opacity .15s}
+.bulk-btn:hover{opacity:.85}
+.btn-on{background:rgba(255,255,255,.95);color:#1877F2}
+.btn-off{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.5)}
+
+/* ── Body ── */
+.bd{padding:10px 12px 4px}
+.sec-label{font-size:10px;color:#999;letter-spacing:.08em;text-transform:uppercase;margin-bottom:7px;padding:0 2px}
+.time-list{display:flex;flex-direction:column;gap:5px;max-height:330px;overflow-y:auto}
+
+.time-row{display:flex;align-items:center;gap:8px;padding:8px 11px;border-radius:9px;background:#f7f8fa;border:1px solid #eee;transition:opacity .2s}
+.time-row.off{opacity:.4}
+
+/* Period badges */
+.badge{font-size:11px;font-weight:600;padding:2px 7px;border-radius:5px;min-width:34px;text-align:center;flex-shrink:0}
+.b-lc{background:#F8D7DA;color:#721c24}
+.b-zs{background:#FFF3CD;color:#856404}
+.b-sw{background:#FFF3CD;color:#856404}
+.b-zw{background:#D4EDDA;color:#155724}
+.b-xw{background:#FFE5D0;color:#7D3000}
+.b-bw{background:#E2D9F3;color:#432874}
+.b-ws{background:#CCE5FF;color:#004085}
+.b-sy{background:#F8D7DA;color:#721c24}
+
+.time-val{font-size:19px;font-weight:700;letter-spacing:.04em;font-variant-numeric:tabular-nums;color:#111;min-width:58px;flex-shrink:0;cursor:pointer;border-radius:6px;padding:2px 5px;margin:-2px -5px;transition:background .15s,color .15s}
+.time-val:hover{background:#e8f0fe;color:#1877F2}
+.time-edit{width:112px;flex-shrink:0;border:1.5px solid #1877F2;border-radius:7px;padding:2px 6px;font-size:17px;font-weight:700;font-family:inherit;color:#111;background:#fff;font-variant-numeric:tabular-nums}
+.time-edit:focus{outline:none}
+
+/* Template pill */
+.tpl-pill{
+  flex:1;min-width:0;
+  display:flex;align-items:center;gap:4px;
+  padding:4px 9px;border-radius:20px;
+  background:#fff;border:1px solid #e0e0e0;
+  font-size:12.5px;color:#555;cursor:pointer;
+  transition:border-color .15s,background .15s;
+  overflow:hidden;
+  white-space:nowrap;
+}
+.tpl-pill:hover{border-color:#1877F2;background:#e8f0fe;color:#1877F2}
+.tpl-pill-emoji{font-size:14px;flex-shrink:0}
+.tpl-pill-name{overflow:hidden;text-overflow:ellipsis}
+.tpl-pill-arrow{margin-left:auto;font-size:9px;color:#bbb;flex-shrink:0}
+
+/* Toggle */
+.tog{position:relative;width:38px;height:22px;flex-shrink:0;cursor:pointer}
+.row-del{flex-shrink:0;width:24px;height:24px;border:none;border-radius:6px;background:transparent;color:#bbb;font-size:13px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:background .15s,color .15s}
+.row-del:hover{background:#fdecea;color:#e53935}
+.tog input{opacity:0;width:0;height:0;position:absolute}
+.tog-track{position:absolute;inset:0;border-radius:11px;background:#ccc;transition:background .2s}
+.tog input:checked~.tog-track{background:#1877F2}
+.tog-track::after{content:'';position:absolute;width:18px;height:18px;border-radius:50%;background:#fff;top:2px;left:2px;transition:transform .2s;box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.tog input:checked~.tog-track::after{transform:translateX(16px)}
+
+
+/* ── Settings view ── */
+.back{background:none;border:none;font-size:20px;cursor:pointer;color:#666;line-height:1;padding:0}
+.sv-title{font-size:15px;font-weight:700}
+.add-row{width:100%;padding:9px;border:1.5px dashed #1877F2;border-radius:9px;background:transparent;color:#1877F2;font-size:13px;font-weight:600;cursor:pointer;margin:7px 0 8px}
+.add-row:hover{background:#e8f0fe}
+.save-btn{width:100%;padding:11px;background:#1877F2;color:#fff;border:none;border-radius:9px;font-size:14px;font-weight:700;cursor:pointer}
+.save-btn:hover{background:#1565d8}
+
+/* ── Template picker view ── */
+.tv-hd{padding:12px 14px;border-bottom:1px solid #f0f0f0;display:flex;align-items:center;gap:10px}
+.tv-subtitle{font-size:11px;color:#888;margin-top:2px}
+.tv-body{padding:8px 12px;display:flex;flex-direction:column;gap:6px}
+.tpl-opt{
+  display:flex;align-items:center;gap:10px;
+  padding:8px 12px;border-radius:10px;
+  border:1px solid #eee;background:#f7f8fa;
+  cursor:pointer;transition:border-color .15s,background .15s;
+}
+.tpl-opt:hover{border-color:#1877F2;background:#e8f0fe}
+.tpl-opt.active{border:1.5px solid #1877F2;background:#e8f0fe}
+.tpl-emoji{font-size:22px;flex-shrink:0}
+.tpl-name{font-size:13px;font-weight:600;color:#111}
+.tpl-desc{font-size:11px;color:#888;margin-top:2px}
+.tpl-tick{margin-left:auto;width:18px;height:18px;border-radius:50%;background:#1877F2;display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:11px;color:#fff;font-weight:700}
+
+/* Custom fields */
+.custom-fields{position:relative;padding:0 12px 10px;display:flex;flex-direction:column;gap:6px}
+.field-label{font-size:10px;color:#999;letter-spacing:.06em;text-transform:uppercase;margin-bottom:3px}
+.field-input{width:100%;border:1px solid #e0e0e0;border-radius:7px;padding:6px 10px;font-size:13px;color:#111;background:#fff}
+.field-input{font-family:inherit;line-height:1.4}
+textarea.field-input{resize:none;display:block}
+.field-input:focus{outline:none;border-color:#1877F2}
+.field-input.over,.field-input.over:focus{border-color:#e53935;background:#fff6f6}
+.field-meta{display:flex;justify-content:space-between;gap:8px;margin-top:3px;font-size:11px;line-height:1.3;min-height:14px}
+.field-tip{color:#e53935}
+.field-note{font-size:10.5px;color:#aaa}
+.field-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:3px}
+.field-head .field-label{margin-bottom:0}
+.emoji-btn{width:28px;height:22px;padding:0;border:1px solid #e0e0e0;border-radius:6px;background:#f7f8fa;font-size:13px;line-height:1;cursor:pointer;font-family:"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif}
+.emoji-btn:hover{border-color:#1877F2;background:#e8f0fe}
+.emoji-panel{position:absolute;left:12px;right:12px;height:132px;overflow-y:auto;padding:6px;display:grid;grid-template-columns:repeat(10,1fr);grid-auto-rows:30px;gap:2px;background:#fff;border:1px solid #dcdfe4;border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.16);z-index:5;font-family:"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif}
+.emoji-panel button{border:none;border-radius:6px;background:none;font-size:18px;line-height:1;cursor:pointer;font-family:inherit}
+.emoji-panel button:hover{background:#e8f0fe}
+.field-foot{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.link-btn{background:none;border:none;color:#1877F2;font-size:11px;cursor:pointer;padding:0;flex-shrink:0}
+.link-btn:hover{text-decoration:underline}
+.cnt{margin-left:auto;color:#aaa;font-variant-numeric:tabular-nums;flex-shrink:0}
+.cnt.warn{color:#e8890c}
+.cnt.over{color:#e53935;font-weight:600}
+.toast{position:fixed;left:50%;bottom:72px;transform:translateX(-50%) translateY(8px);max-width:280px;background:rgba(30,30,30,.92);color:#fff;font-size:12px;line-height:1.4;padding:8px 14px;border-radius:16px;text-align:center;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:10}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.tv-ft{border-top:1px solid #f0f0f0;padding:10px 12px}
+
+/* ── Update dialog ── */
+.upd-overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:20;padding:16px}
+.upd-box{background:#fff;border-radius:12px;width:100%;max-width:340px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+.upd-head{display:flex;align-items:flex-start;gap:8px;margin-bottom:10px}
+.upd-head h2{flex:1;font-size:15px;font-weight:700}
+.upd-close{flex:none;border:none;background:none;font-size:16px;cursor:pointer;color:#666;line-height:1;padding:2px 4px}
+.upd-versions{display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px}
+.upd-versions .cur{color:#888}
+.upd-versions .arrow{color:#888}
+.upd-versions .new{font-weight:700;color:#1877F2}
+.upd-name{font-size:13px;font-weight:600;margin-bottom:6px;word-break:break-word}
+.upd-notes{font-size:12px;color:#555;line-height:1.6;white-space:pre-wrap;word-break:break-word;max-height:120px;overflow-y:auto;margin-bottom:10px}
+.upd-footnote{font-size:12px;color:#888;line-height:1.6;margin-bottom:14px}
+.upd-btns{display:flex;gap:8px;justify-content:flex-end}
+.upd-btns button{padding:8px 14px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;border:1px solid #e0e0e0;background:#fff;color:#333}
+.upd-btns button.primary{background:#1877F2;border-color:#1877F2;color:#fff}
+.upd-btns button:hover{opacity:.88}
+</style>
+</head>
+<body>
+
+<!-- ══ Main View ══ -->
+<div id="mv">
+  <div class="hd">
+    <div class="hd-top">
+      <div>
+        <div class="hd-title">定时提醒助手</div>
+        <div class="hd-sub" id="act-txt">加载中…</div>
+      </div>
+      <button type="button" class="hd-ver" id="ver" title="点击检查更新"></button>
+    </div>
+    <div class="bulk-btns">
+      <button class="bulk-btn btn-on" id="btn-allon">⚡ 全部开启</button>
+      <button class="bulk-btn btn-off" id="btn-alloff">🔕 全部关闭</button>
+    </div>
+  </div>
+  <div class="bd">
+    <div class="sec-label">点击时间可修改 · 点击模板可更换内容</div>
+    <div class="time-list" id="time-list"></div>
+    <button class="add-row" id="btn-add" title="添加时间点">＋ 添加时间</button>
+  </div>
+</div>
+
+<!-- ══ Template Picker View ══ -->
+<div id="tv" class="hidden">
+  <div class="tv-hd">
+    <button class="back" id="btn-back-tv">←</button>
+    <div>
+      <div class="sv-title">选择提醒模板</div>
+      <div class="tv-subtitle" id="tv-subtitle"></div>
+    </div>
+  </div>
+  <div class="tv-body" id="tv-body">
+    <div class="tpl-opt" data-id="post">
+      <span class="tpl-emoji">📝</span>
+      <div><div class="tpl-name">发帖提醒</div><div class="tpl-desc">可修改标题和正文，只影响当前时间点</div></div>
+    </div>
+    <div class="tpl-opt" data-id="checkin">
+      <span class="tpl-emoji">✅</span>
+      <div><div class="tpl-name">每日打卡</div><div class="tpl-desc">坚持打卡，记录美好的今天</div></div>
+    </div>
+    <div class="tpl-opt" data-id="custom">
+      <span class="tpl-emoji">🖊️</span>
+      <div><div class="tpl-name">自定义内容</div><div class="tpl-desc">填写自己的标题和正文</div></div>
+    </div>
+  </div>
+  <div class="custom-fields hidden" id="custom-fields">
+    <div>
+      <div class="field-head"><span class="field-label">提醒标题</span><button type="button" class="emoji-btn" data-target="custom-title" title="插入表情">😀</button></div>
+      <input class="field-input" id="custom-title" type="text" placeholder="例：该做任务啦！">
+      <div class="field-meta"><span class="field-tip" id="title-tip"></span><span class="cnt" id="title-count">0 / 34</span></div>
+    </div>
+    <div>
+      <div class="field-head"><span class="field-label">提醒正文</span><button type="button" class="emoji-btn" data-target="custom-body" title="插入表情">😀</button></div>
+      <textarea class="field-input" id="custom-body" rows="3" placeholder="例：别忘了今天的待办事项哦~"></textarea>
+      <div class="field-meta"><span class="field-tip" id="body-tip"></span><span class="cnt" id="body-count">0 / 64</span></div>
+    </div>
+    <div class="field-foot">
+      <span class="field-note">按通知实际显示宽度计算：中文算 1 字，英文、数字算半个字</span>
+      <button class="link-btn hidden" id="btn-reset-default">恢复默认</button>
+    </div>
+    <div class="emoji-panel hidden" id="emoji-panel"></div>
+  </div>
+  <div class="tv-ft">
+    <button class="save-btn" id="btn-tpl-save">确认选择</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<!-- ══ Update Dialog ══ -->
+<div class="upd-overlay hidden" id="upd-overlay">
+  <div class="upd-box" role="dialog" aria-label="发现新版本">
+    <div class="upd-head"><h2>发现新版本</h2><button type="button" class="upd-close" id="upd-close" aria-label="关闭">✕</button></div>
+    <div class="upd-versions"><span class="cur" id="upd-cur"></span><span class="arrow">→</span><span class="new" id="upd-new"></span></div>
+    <p class="upd-name hidden" id="upd-name"></p>
+    <div class="upd-notes hidden" id="upd-notes"></div>
+    <p class="upd-footnote">更新方式：从 GitHub Releases 下载新版 zip，解压覆盖插件文件夹后，在 chrome://extensions 里点“重新加载”。</p>
+    <div class="upd-btns"><button type="button" id="upd-ignore">暂时忽略</button><button type="button" class="primary" id="upd-go">前往 GitHub 更新</button></div>
+  </div>
+</div>
+
+<script src="popup.js"></script>
+</body>
+</html>

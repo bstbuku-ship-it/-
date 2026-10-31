@@ -1,0 +1,34 @@
+{
+  "action": {
+    "default_icon": {
+      "128": "icons/icon128.png",
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    },
+    "default_popup": "popup.html",
+    "default_title": "定时提醒助手"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self';"
+  },
+  "description": "自定义提醒内容 · 每个时间点独立模板 · 系统通知提醒",
+  "host_permissions": [
+    "https://api.github.com/*"
+  ],
+  "icons": {
+    "128": "icons/icon128.png",
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png"
+  },
+  "manifest_version": 3,
+  "name": "定时提醒助手",
+  "permissions": [
+    "alarms",
+    "notifications",
+    "storage"
+  ],
+  "version": "3.0"
+}
