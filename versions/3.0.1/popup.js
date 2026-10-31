@@ -518,7 +518,7 @@ function compareVersions(a, b) {
   return 0;
 }
 function currentVersion() {
-  try { return chrome.runtime.getManifest().version; } catch (_) { return '3.0'; }
+  try { return chrome.runtime.getManifest().version; } catch (_) { return '3.0.1'; }
 }
 function isNewerRelease(release) {
   return !!release && compareVersions(release.tag, `v${currentVersion()}`) > 0;
