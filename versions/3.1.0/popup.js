@@ -89,6 +89,8 @@ function load() {
   });
   // 打开弹窗时静默检查更新：无新版不弹任何提示，有新版只让药丸变橙并弹更新窗口。
   checkForUpdates({ force: false, showDialog: true, showLatestToast: false });
+  // 打开弹窗时顺便做一次自检并刷新底部状态行（后台会补建丢了的闹钟、补发错过的提醒）。
+  refreshStatus();
 }
 
 function activeText() {
@@ -168,9 +170,229 @@ function persistAndResetAlarms(cb) {
   chrome.storage.local.set({ reminders }, () => {
     if (chrome.runtime.lastError) { showToast('保存失败，请重试'); return; }
     chrome.runtime.sendMessage({ type: 'RESET_ALARMS' }, () => { /* 弹窗关闭时可能无回复，忽略 */ });
+    refreshStatus();
     if (cb) cb();
   });
 }
+
+// ── 通用后台请求（20 秒超时兜底） ─────────────────────────────
+function requestBackground(type) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('后台无响应，请稍后再试')), 20000);
+    try {
+      chrome.runtime.sendMessage({ type }, (res) => {
+        clearTimeout(timer);
+        const err = chrome.runtime.lastError;
+        if (err) { reject(new Error(err.message || '无法联系后台')); return; }
+        if (!res || !res.ok) { reject(new Error((res && res.error) || '操作失败')); return; }
+        resolve(res);
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      reject(err);
+    }
+  });
+}
+
+// ── 底部状态行（诊断） ────────────────────────────────────────
+async function refreshStatus() {
+  try {
+    const res = await requestBackground('GET_STATUS');
+    const s = res.status;
+    const nextEl = $('status-next');
+    const healthEl = $('status-health');
+    if (!nextEl || !healthEl) return;
+    if (s.next) {
+      const label = s.next.today ? '今天' : '明天';
+      nextEl.textContent = `下次提醒 ${label} ${s.next.time}`;
+    } else {
+      nextEl.textContent = '下次提醒 —';
+    }
+    const lastText = s.last ? (s.last.time === 'test' ? '测试通知' : s.last.time) : null;
+    const lastPart = lastText ? ` · 上次 ${lastText}` : '';
+    if (!s.alarmsOk) {
+      healthEl.textContent = '● 闹钟异常，正在恢复' + lastPart;
+      healthEl.className = 'bad';
+    } else if (s.permission === 'denied') {
+      healthEl.textContent = '● 通知权限已关闭' + lastPart;
+      healthEl.className = 'bad';
+    } else {
+      healthEl.textContent = '● 闹钟正常' + lastPart;
+      healthEl.className = 'ok';
+    }
+  } catch (_) {
+    const healthEl = $('status-health');
+    if (healthEl) { healthEl.textContent = '● 状态获取失败'; healthEl.className = 'bad'; }
+  }
+}
+
+// ── 备份与恢复 ────────────────────────────────────────────────
+// 备份文件：JSON，包含全部提醒（时间、开关、模板、标题正文）。
+// 导入时严格校验：不合格式的文件直接拒绝，不动现有数据。
+const BACKUP_APP = 'reminder-assistant';
+const MAX_BACKUP_BYTES = 1000000; // 1MB：1440 条提醒也远不到这个数
+
+function buildBackup() {
+  return {
+    app: BACKUP_APP,
+    version: currentVersion(),
+    exportedAt: new Date().toISOString(),
+    reminders: reminders.map((r) => {
+      const item = { time: r.time, enabled: r.enabled, templateId: r.templateId };
+      if (r.customTitle !== undefined) item.customTitle = r.customTitle;
+      if (r.customBody !== undefined) item.customBody = r.customBody;
+      return item;
+    }),
+  };
+}
+
+function backupFileName() {
+  const d = new Date();
+  const ymd = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}`;
+  return `reminder-assistant-backup-${ymd}.json`;
+}
+
+// 严格校验备份内容：不经过 normalizeReminders 的默认回退，
+// 空的、坏的备份一律拒绝，不会把默认提醒当成导入结果。
+function validateBackup(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  if (data.app !== undefined && data.app !== BACKUP_APP) return null;
+  if (data.version !== undefined && (typeof data.version !== 'string' || !parseVersionTag(data.version))) return null;
+  if (!Array.isArray(data.reminders) || !data.reminders.length || data.reminders.length > MAX_REMINDERS) return null;
+  const seen = new Set();
+  const out = [];
+  for (const r of data.reminders) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return null;
+    if (!isValidTime(r.time)) return null;
+    if (seen.has(r.time)) return null;
+    seen.add(r.time);
+    const item = {
+      time: r.time,
+      enabled: typeof r.enabled === 'boolean' ? r.enabled : true,
+      templateId: TEMPLATE_IDS.includes(r.templateId) ? r.templateId : 'post',
+    };
+    if (typeof r.customTitle === 'string' && r.customTitle) {
+      item.customTitle = r.customTitle.slice(0, MAX_TITLE_CHARS);
+    }
+    if (typeof r.customBody === 'string' && r.customBody) {
+      item.customBody = r.customBody.slice(0, MAX_BODY_CHARS);
+    }
+    out.push(item);
+  }
+  out.sort((a, b) => a.time.localeCompare(b.time));
+  return out;
+}
+
+function exportBackup() {
+  try {
+    const text = JSON.stringify(buildBackup(), null, 2);
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const name = backupFileName();
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    $('bk-exported-name').textContent = name;
+    $('bk-exported').classList.remove('hidden');
+    $('bk-import-confirm').classList.add('hidden');
+  } catch (_) {
+    showToast('导出失败，请重试');
+  }
+}
+
+let pendingImport = null; // { name, count, reminders }
+
+function openBackupDialog() {
+  $('bk-count').textContent = String(reminders.length);
+  $('bk-import-confirm').classList.add('hidden');
+  $('bk-exported').classList.add('hidden');
+  pendingImport = null;
+  $('bk-overlay').classList.remove('hidden');
+}
+
+function closeBackupDialog() {
+  document.removeEventListener('keydown', onBackupKey);
+  $('bk-overlay').classList.add('hidden');
+  pendingImport = null;
+}
+
+function onBackupKey(e) {
+  if (e.key === 'Escape') { e.stopPropagation(); closeBackupDialog(); }
+}
+
+$('btn-backup').addEventListener('click', () => {
+  document.addEventListener('keydown', onBackupKey);
+  openBackupDialog();
+});
+$('bk-close').addEventListener('click', closeBackupDialog);
+$('bk-overlay').addEventListener('mousedown', (e) => { if (e.target === $('bk-overlay')) closeBackupDialog(); });
+$('bk-export').addEventListener('click', exportBackup);
+$('bk-import').addEventListener('click', () => {
+  const input = $('bk-file-input');
+  input.value = '';
+  input.click();
+});
+$('bk-file-input').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  try {
+    if (file.size > MAX_BACKUP_BYTES) { showToast('备份文件过大，请确认文件是否正确'); return; }
+    const text = await file.text();
+    let data;
+    try { data = JSON.parse(text); } catch (_) { showToast('不是有效的备份文件'); return; }
+    const list = validateBackup(data);
+    if (!list) { showToast('备份文件内容不正确，未导入'); return; }
+    pendingImport = { name: file.name, count: list.length, reminders: list };
+    $('bk-file-name').textContent = file.name;
+    $('bk-file-count').textContent = String(list.length);
+    $('bk-import-confirm').classList.remove('hidden');
+    $('bk-exported').classList.add('hidden');
+  } catch (_) {
+    showToast('读取备份文件失败');
+  }
+});
+$('bk-import-cancel').addEventListener('click', () => {
+  pendingImport = null;
+  $('bk-import-confirm').classList.add('hidden');
+});
+$('bk-import-ok').addEventListener('click', () => {
+  if (!pendingImport) return;
+  const list = pendingImport.reminders;
+  const count = pendingImport.count;
+  pendingImport = null;
+  reminders = normalizeReminders(list);
+  persistAndResetAlarms(() => {
+    renderMain();
+    refreshStatus();
+  });
+  closeBackupDialog();
+  showToast(`已导入 ${count} 个提醒`);
+});
+
+// ── 测试通知 ──────────────────────────────────────────────────
+let testing = false;
+$('btn-test').addEventListener('click', async () => {
+  if (testing) return;
+  testing = true;
+  try {
+    const res = await requestBackground('TEST_NOTIFICATION');
+    if (res.sample) showToast('测试通知已发送（示例通知）');
+    else showToast(`测试通知已发送（${res.time} 的提醒）`);
+    refreshStatus();
+  } catch (err) {
+    if (err && err.message === 'permission_denied') {
+      showToast('通知权限已关闭，请在系统设置里打开 Chrome 通知');
+    } else {
+      showToast(`测试失败：${err.message || err}`);
+    }
+  } finally {
+    testing = false;
+  }
+});
 
 // ── Inline time edit (main view) ──────────────────────────────
 function startTimeEdit(i, span) {
@@ -518,7 +740,7 @@ function compareVersions(a, b) {
   return 0;
 }
 function currentVersion() {
-  try { return chrome.runtime.getManifest().version; } catch (_) { return '3.0.1'; }
+  try { return chrome.runtime.getManifest().version; } catch (_) { return '3.1.0'; }
 }
 function isNewerRelease(release) {
   return !!release && compareVersions(release.tag, `v${currentVersion()}`) > 0;

@@ -85,20 +85,102 @@ function getPeriod(t) {
 }
 
 // ── Alarm setup ──────────────────────────────────────────────
+// 看门狗闹钟：每 30 分钟自检一次，闹钟丢了自动补建，错过的提醒补发。
+const WATCHDOG_ALARM = 'watchdog';
+const WATCHDOG_PERIOD_MIN = 30;
+const CATCHUP_WINDOW_MIN = 30; // 错过 30 分钟内的提醒才补发
+const LAST_NOTIF_KEY = 'ra_last_notification';
+const NOTIFIED_KEY = 'ra_notified_today';
+
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// 本次通知记一笔：用于状态行的“上次提醒”和补发去重（同一天同一时间只补发一次）。
+async function recordNotification(timeStr) {
+  try {
+    const today = todayStr();
+    const rec = (await chrome.storage.local.get(NOTIFIED_KEY))[NOTIFIED_KEY];
+    const list = rec && rec.date === today && Array.isArray(rec.times) ? rec.times.slice() : [];
+    if (!list.includes(timeStr)) list.push(timeStr);
+    await chrome.storage.local.set({
+      [NOTIFIED_KEY]: { date: today, times: list.slice(-1440) },
+      [LAST_NOTIF_KEY]: { time: timeStr, at: Date.now() },
+    });
+  } catch (_) { /* 记录失败不影响本次通知 */ }
+}
+
+async function wasNotifiedToday(timeStr) {
+  try {
+    const rec = (await chrome.storage.local.get(NOTIFIED_KEY))[NOTIFIED_KEY];
+    return !!rec && rec.date === todayStr() && Array.isArray(rec.times) && rec.times.includes(timeStr);
+  } catch (_) { return false; }
+}
+
+async function createReminderAlarm(r) {
+  const [hh, mm] = r.time.split(':').map(Number);
+  const now = new Date();
+  const target = new Date();
+  target.setHours(hh, mm, 0, 0);
+  if (target <= now) target.setDate(target.getDate() + 1);
+  const delayInMinutes = (target - now) / 60000;
+  const name = 'reminder_' + r.time.replace(':', '-');
+  await chrome.alarms.create(name, { delayInMinutes, periodInMinutes: 1440 });
+}
+
+async function ensureWatchdog() {
+  const alarms = await chrome.alarms.getAll();
+  if (!alarms.some((a) => a.name === WATCHDOG_ALARM)) {
+    await chrome.alarms.create(WATCHDOG_ALARM, { periodInMinutes: WATCHDOG_PERIOD_MIN });
+  }
+}
+
 async function setupAlarms() {
-  await chrome.alarms.clearAll();
+  // 只清提醒/稍后闹钟，看门狗闹钟留着（旧版 clearAll 会把它一起清掉）。
+  const alarms = await chrome.alarms.getAll();
+  for (const a of alarms) {
+    if (a.name.startsWith('reminder_') || a.name.startsWith('snooze_')) {
+      await chrome.alarms.clear(a.name);
+    }
+  }
   const reminders = await getReminders();
   for (const r of reminders) {
     if (!r.enabled) continue;
+    await createReminderAlarm(r);
+  }
+  await ensureWatchdog();
+}
+
+// 自检：补建丢了的提醒闹钟；补发 30 分钟内错过且今天还没通知过的提醒。
+async function healthCheck() {
+  const reminders = await getReminders();
+  const alarms = await chrome.alarms.getAll();
+  const names = new Set(alarms.map((a) => a.name));
+  let fixed = 0;
+  for (const r of reminders) {
+    if (!r.enabled) continue;
+    const name = 'reminder_' + r.time.replace(':', '-');
+    if (!names.has(name)) {
+      await createReminderAlarm(r);
+      fixed++;
+    }
+  }
+  if (!names.has(WATCHDOG_ALARM)) {
+    await chrome.alarms.create(WATCHDOG_ALARM, { periodInMinutes: WATCHDOG_PERIOD_MIN });
+  }
+  const now = new Date();
+  for (const r of reminders) {
+    if (!r.enabled) continue;
     const [hh, mm] = r.time.split(':').map(Number);
-    const now = new Date();
     const target = new Date();
     target.setHours(hh, mm, 0, 0);
-    if (target <= now) target.setDate(target.getDate() + 1);
-    const delayInMinutes = (target - now) / 60000;
-    const name = 'reminder_' + r.time.replace(':', '-');
-    await chrome.alarms.create(name, { delayInMinutes, periodInMinutes: 1440 });
+    const diffMin = (now - target) / 60000;
+    if (diffMin >= 0 && diffMin <= CATCHUP_WINDOW_MIN && !(await wasNotifiedToday(r.time))) {
+      await showNotification(r.time);
+    }
   }
+  return { fixed };
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
@@ -107,7 +189,10 @@ chrome.runtime.onInstalled.addListener(async () => {
   await setupAlarms();
 });
 
-chrome.runtime.onStartup.addListener(setupAlarms);
+chrome.runtime.onStartup.addListener(async () => {
+  await setupAlarms();
+  await healthCheck();
+});
 
 // ── Alarm handler ────────────────────────────────────────────
 // 闹钟名只接受严格的形状，避免被篡改的闹钟名带出非法时间。
@@ -128,6 +213,10 @@ function alarmTimeStr(alarmName) {
 }
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === WATCHDOG_ALARM) {
+    await healthCheck();
+    return;
+  }
   const timeStr = alarmTimeStr(alarm.name);
   if (timeStr) showNotification(timeStr);
 });
@@ -196,6 +285,74 @@ async function showNotification(timeStr) {
     priority: 2,
   });
   chrome.storage.local.set({ [notifId]: timeStr });
+  await recordNotification(timeStr);
+}
+
+// 测试通知用的示例内容：一条提醒都没有时发这个。
+async function showSampleNotification() {
+  const notifId = 'fbr_test_' + Date.now();
+  chrome.notifications.create(notifId, {
+    type:    'basic',
+    iconUrl: 'icons/icon128.png',
+    title:   '🔔 测试通知',
+    message: '提醒功能正常，这是一条测试通知。',
+    requireInteraction: true,
+    priority: 2,
+  });
+  await recordNotification('test');
+}
+
+// 测试通知：权限关了直接报错，不白发；否则随机抽一条已开启的提醒发出来，
+// 没有已开启的就抽全部，没有任何提醒就发示例通知。
+async function testNotification() {
+  const level = await new Promise((resolve) => {
+    try {
+      if (chrome.notifications && chrome.notifications.getPermissionLevel) {
+        chrome.notifications.getPermissionLevel((l) => resolve(l));
+      } else resolve('granted');
+    } catch (_) { resolve('granted'); }
+  });
+  if (level === 'denied') return { ok: false, error: 'permission_denied' };
+  const reminders = await getReminders();
+  const enabled = reminders.filter((r) => r.enabled);
+  const pool = enabled.length ? enabled : reminders;
+  if (!pool.length) {
+    await showSampleNotification();
+    return { ok: true, sample: true };
+  }
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  await showNotification(pick.time);
+  return { ok: true, time: pick.time, sample: false };
+}
+
+// 状态行：先自检一次，再返回下次提醒、上次提醒、闹钟是否齐全、通知权限。
+async function getStatus() {
+  await healthCheck();
+  const reminders = await getReminders();
+  const alarms = await chrome.alarms.getAll();
+  const names = new Set(alarms.map((a) => a.name));
+  const enabled = reminders.filter((r) => r.enabled);
+  const alarmsOk = enabled.every((r) => names.has('reminder_' + r.time.replace(':', '-')));
+  const now = new Date();
+  let next = null;
+  for (const r of enabled) {
+    const [hh, mm] = r.time.split(':').map(Number);
+    const t = new Date();
+    t.setHours(hh, mm, 0, 0);
+    if (t <= now) t.setDate(t.getDate() + 1);
+    if (!next || t < next.when) {
+      next = { time: r.time, when: t.getTime(), today: t.getDate() === now.getDate() };
+    }
+  }
+  const last = (await chrome.storage.local.get(LAST_NOTIF_KEY))[LAST_NOTIF_KEY] || null;
+  const permission = await new Promise((resolve) => {
+    try {
+      if (chrome.notifications && chrome.notifications.getPermissionLevel) {
+        chrome.notifications.getPermissionLevel((l) => resolve(l));
+      } else resolve('granted');
+    } catch (_) { resolve('granted'); }
+  });
+  return { next, last, alarmsOk, permission, enabledCount: enabled.length, totalCount: reminders.length };
 }
 
 // ── Notification interactions ─────────────────────────────────
@@ -361,6 +518,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!sender || sender.id !== chrome.runtime.id) return;
     setupAlarms().then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
     return true;
+  }
+  if (msg.type === 'TEST_NOTIFICATION') {
+    if (!sender || sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: '拒绝：发送方不是本扩展' });
+      return;
+    }
+    testNotification()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err && err.message ? err.message : String(err) }));
+    return true; // 异步回复
+  }
+  if (msg.type === 'GET_STATUS') {
+    if (!sender || sender.id !== chrome.runtime.id) {
+      sendResponse({ ok: false, error: '拒绝：发送方不是本扩展' });
+      return;
+    }
+    getStatus()
+      .then((status) => sendResponse({ ok: true, status }))
+      .catch((err) => sendResponse({ ok: false, error: err && err.message ? err.message : String(err) }));
+    return true; // 异步回复
   }
   if (msg.type === 'checkUpdate') {
     if (!sender || sender.id !== chrome.runtime.id) {
